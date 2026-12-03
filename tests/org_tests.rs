@@ -99,7 +99,7 @@ async fn foc_approval_and_platform_owner() {
     assert!(b["data"].get("payment_details").is_none());
     let (s, b) = env.call(b1, "GET", "/members", None).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(b["error"]["code"], "FOC_NOT_APPROVED");
+    assert_eq!(b["error"]["code"], "FOC_SUSPENDED");
 
     // bad status / unknown FOC
     assert_eq!(env.call(&owner, "PUT", &format!("/platform/focs/{}/status", b1.foc_id), Some(json!({"status":"x"}))).await.0, StatusCode::UNPROCESSABLE_ENTITY);

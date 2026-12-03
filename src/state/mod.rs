@@ -11,6 +11,7 @@ pub struct AppState {
     pub supabase: crate::clients::supabase::SupabaseClient,
     pub paynow: crate::clients::paynow::PaynowClient,
     pub push: crate::clients::expo_push::ExpoPush,
+    pub mailer: crate::clients::mailer::Mailer,
     pub settings: Settings,
 }
 
@@ -29,6 +30,7 @@ impl AppState {
         let supabase = crate::clients::supabase::SupabaseClient::new(&settings);
         let paynow = crate::clients::paynow::PaynowClient::new(&settings.paynow_base_url);
         let push = crate::clients::expo_push::ExpoPush::new(&settings.expo_push_url);
-        Arc::new(Self { db, auth_cache: Default::default(), supabase, paynow, push, settings })
+        let mailer = crate::clients::mailer::Mailer::new(settings.mail_api_key.clone(), settings.mail_from.clone());
+        Arc::new(Self { db, auth_cache: Default::default(), supabase, paynow, push, mailer, settings })
     }
 }

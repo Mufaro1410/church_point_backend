@@ -24,5 +24,6 @@ pub fn public_routes() -> Router<SharedState> {
         .route("/auth/forgot-password", post(auth::forgot_password))
         .route("/public/groups", get(auth::public_groups))
         .route("/auth/resend-confirmation", post(auth::resend_confirmation))
+        .route("/auth/change-email", post(auth::change_email))
         .route("/auth/reset-password", post(auth::reset_password))
 }

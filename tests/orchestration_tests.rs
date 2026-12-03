@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 #[derive(Default)]
 struct Fake {
     signups: Vec<String>,
+    email_changes: Vec<String>,
+    resent: Vec<String>,
     deleted_users: Vec<String>,
     uploaded: Vec<String>,
     removed: Vec<String>,
@@ -31,6 +33,9 @@ fn session(user: &str, email: &str) -> Value {
 }
 
 async fn token(Query(q): Query<std::collections::HashMap<String, String>>, Json(b): Json<Value>) -> (StatusCode, Json<Value>) {
+    if b["email"] == "typo@x.com" && b["password"] == "goodpass1" {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error_code":"email_not_confirmed","msg":"Email not confirmed"})));
+    }
     let who = match b["email"].as_str() {
         Some("claim@x.com") => Some((uid(7100), "claim@x.com")),
         Some("unverified@x.com") => Some((uid(7101), "unverified@x.com")),
@@ -114,7 +119,14 @@ async fn start_fake() -> (String, Shared) {
         .route("/auth/v1/user", axum::routing::put(|h: HeaderMap, Json(b): Json<Value>| async move {
             if h.get("authorization").is_some() && b["password"].is_string() { StatusCode::OK } else { StatusCode::BAD_REQUEST }
         }))
-        .route("/auth/v1/admin/users/{id}", delete(delete_user))
+        .route("/auth/v1/admin/users/{id}", delete(delete_user).put(|State(f): State<Shared>, Json(b): Json<Value>| async move {
+            f.lock().unwrap().email_changes.push(format!("{}:{}", b["email"].as_str().unwrap_or(""), b["email_confirm"]));
+            Json(json!({}))
+        }))
+        .route("/auth/v1/resend", post(|State(f): State<Shared>, Json(b): Json<Value>| async move {
+            f.lock().unwrap().resent.push(b["email"].as_str().unwrap_or("").to_string());
+            Json(json!({}))
+        }))
         .route("/storage/v1/object/upload/sign/{*path}", post(sign))
         .route("/storage/v1/object/public/{*path}", head(exists))
         .route("/storage/v1/object/list/{bucket}", post(list))
@@ -437,5 +449,28 @@ async fn admin_created_profile_is_claimed_only_with_a_verified_email() {
     assert_eq!(owner().await, Some(uid(7100)));
     assert_eq!(r["data"]["me"]["member_id"], uid(7200).to_string());
     assert_eq!(r["data"]["me"]["foc_id"], uid(common::db::FOC_A1).to_string());
+    env.cleanup().await;
+}
+
+#[tokio::test]
+async fn mistyped_email_can_be_corrected_before_confirmation() {
+    let (url, fake) = start_fake().await;
+    let Some(env) = setup_with(Some(url)).await else { return };
+    sqlx::query("INSERT INTO auth.users(id, email) VALUES ($1,'typo@x.com')").bind(uid(7300)).execute(&env.pool).await.unwrap();
+    sqlx::query("INSERT INTO member_profiles(id, foc_id, user_id, email, first_name, last_name, gender, phone, status) VALUES ($1,$2,$3,'typo@x.com','Tia','Typo','F','0771','pending')")
+        .bind(uid(7301)).bind(uid(common::db::FOC_A1)).bind(uid(7300)).execute(&env.pool).await.unwrap();
+    let body = |pw: &str, new: &str| json!({"email":"typo@x.com","password":pw,"new_email":new});
+    let (st, _) = post_public(&env, "/auth/change-email", body("wrongpass1", "fixed@x.com")).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "wrong password must not change anything");
+    let (st, _) = post_public(&env, "/auth/change-email", body("goodpass1", "typo@x.com")).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "same address");
+    let (st, r) = post_public(&env, "/auth/change-email", body("goodpass1", "fixed@x.com")).await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{r}");
+    let saved: String = sqlx::query_scalar("SELECT email FROM member_profiles WHERE id = $1").bind(uid(7301)).fetch_one(&env.pool).await.unwrap();
+    assert_eq!(saved, "fixed@x.com");
+    let f = fake.lock().unwrap();
+    assert_eq!(f.email_changes, vec!["fixed@x.com:false".to_string()]);
+    assert_eq!(f.resent, vec!["fixed@x.com".to_string()]);
+    drop(f);
     env.cleanup().await;
 }

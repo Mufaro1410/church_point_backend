@@ -32,6 +32,14 @@ pub struct ForgotRequest {
     pub email: String,
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeEmailRequest {
+    pub email: String,
+    pub password: String,
+    pub new_email: String,
+}
+
 /// Sign-up + FOC registration in one call.
 #[derive(Debug, serde::Deserialize)]
 pub struct RegisterRequest {

@@ -47,8 +47,12 @@ impl AuthUser {
     /// Most data belongs to a FOC; fail closed if the user has none.
     pub fn require_foc(&self) -> Result<Uuid, AuthError> {
         let foc = self.foc_id.ok_or(AuthError::NoFoc)?;
-        if self.foc_status.as_deref() != Some("approved") && !self.is_super_admin() {
-            return Err(AuthError::FocNotApproved);
+        if !self.is_super_admin() {
+            match self.foc_status.as_deref() {
+                Some("approved") => {}
+                Some("suspended") => return Err(AuthError::FocSuspended),
+                _ => return Err(AuthError::FocNotApproved),
+            }
         }
         Ok(foc)
     }

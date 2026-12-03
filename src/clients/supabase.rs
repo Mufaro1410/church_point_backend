@@ -75,6 +75,27 @@ impl SupabaseClient {
         Ok((status, serde_json::from_str(&text).unwrap_or(Value::Null)))
     }
 
+    /// Outcome of asking Supabase to send an email (reset, confirmation).
+    /// A rate limit is told to the person, so they do not wait for an email that was never sent. Other refusals are
+    /// logged for us but not shown, so nobody can find out which emails have accounts.
+    fn mail_outcome(what: &str, status: u16, body: &Value) -> AppResult<()> {
+        match status {
+            200..=299 => Ok(()),
+            429 => {
+                tracing::warn!(status, what, "auth email rate limited: {}", message(body));
+                Err(AppError::Validation("Too many emails were requested. Please wait a few minutes and try again.".into()))
+            }
+            400..=428 => {
+                tracing::warn!(status, what, "auth email not sent: {}", message(body));
+                Ok(())
+            }
+            s => {
+                tracing::error!(status = s, what, "auth email failed: {}", message(body));
+                Err(Self::upstream(s, body))
+            }
+        }
+    }
+
     fn upstream(status: u16, body: &Value) -> AppError {
         AppError::Upstream(format!("Supabase answered {status}: {}", message(body)))
     }
@@ -100,8 +121,17 @@ impl SupabaseClient {
         if let Some(url) = redirect_to {
             r = r.query(&[("redirect_to", url)]);
         }
+        let (s, b) = self.send(r).await?;
+        Self::mail_outcome("resend_confirmation", s, &b)
+    }
+
+    /// Moves an unconfirmed account to a corrected address and keeps it unconfirmed, so a new confirmation can be sent.
+    pub async fn set_unconfirmed_email(&self, id: uuid::Uuid, email: &str) -> AppResult<()> {
+        let r = self.as_service(self.req(Method::PUT, &format!("/auth/v1/admin/users/{id}"))?)?
+            .json(&json!({ "email": email, "email_confirm": false }));
         match self.send(r).await? {
-            (200..=299, _) | (400..=429, _) => Ok(()),
+            (200..=299, _) => Ok(()),
+            (422, _) => Err(crate::errors::domain::org::OrgError::Duplicate("An account with this email").into()),
             (s, b) => Err(Self::upstream(s, &b)),
         }
     }
@@ -143,10 +173,8 @@ impl SupabaseClient {
         if let Some(url) = redirect_to {
             r = r.query(&[("redirect_to", url)]);
         }
-        match self.send(r).await? {
-            (200..=299, _) | (400..=429, _) => Ok(()), // never reveal whether the email exists
-            (s, b) => Err(Self::upstream(s, &b)),
-        }
+        let (s, b) = self.send(r).await?;
+        Self::mail_outcome("recover", s, &b)
     }
 
     /// Changes the signed-in person's password (their own token proves who they are).

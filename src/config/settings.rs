@@ -37,6 +37,14 @@ pub struct Settings {
     pub password_reset_redirect: Option<String>,
     /// Where the "confirm your email" link lands after sign-up (optional).
     pub email_confirm_redirect: Option<String>,
+    /// Sends the church status emails (approved, suspended). Optional: without a key no email is sent.
+    pub mail_api_key: Option<String>,
+    /// "Church Point <no-reply@churchpointorg.com>"
+    pub mail_from: Option<String>,
+    /// Shown to churches in the emails and messages, so they know who to contact.
+    pub support_email: Option<String>,
+    /// Reject sign-ups whose email domain does not exist (DNS lookup). Fails open if DNS is unreachable.
+    pub email_domain_check: bool,
 }
 
 impl Settings {
@@ -62,6 +70,10 @@ impl Settings {
             public_base_url: env::var("PUBLIC_BASE_URL").ok().map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty()),
             password_reset_redirect: env::var("PASSWORD_RESET_REDIRECT_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             email_confirm_redirect: env::var("EMAIL_CONFIRM_REDIRECT_URL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            mail_api_key: env::var("MAIL_API_KEY").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            mail_from: env::var("MAIL_FROM").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            support_email: env::var("SUPPORT_EMAIL").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            email_domain_check: env::var("EMAIL_DOMAIN_CHECK").map(|v| !matches!(v.trim().to_lowercase().as_str(), "false" | "0" | "no")).unwrap_or(true),
             paynow_base_url: env::var("PAYNOW_BASE_URL").unwrap_or_else(|_| "https://www.paynow.co.zw".into()),
             expo_push_url: env::var("EXPO_PUSH_URL").unwrap_or_else(|_| "https://exp.host/--/api/v2/push/send".into()),
             reminders_enabled: env::var("REMINDERS_ENABLED").map(|v| v != "false" && v != "0").unwrap_or(true),

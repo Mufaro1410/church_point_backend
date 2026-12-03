@@ -20,6 +20,22 @@ fn email(raw: &str) -> AppResult<String> {
     if ok { Ok(e) } else { Err(AppError::Validation("Enter a valid email address.".into())) }
 }
 
+/// Rejects addresses whose domain does not exist. Only a definite "no such host" answer rejects; any other DNS trouble lets it through.
+async fn domain_exists(state: &SharedState, e: &str) -> AppResult<()> {
+    if !state.settings.email_domain_check {
+        return Ok(());
+    }
+    let Some((_, domain)) = e.rsplit_once('@') else { return Ok(()) };
+    let lookup = tokio::time::timeout(std::time::Duration::from_secs(3), tokio::net::lookup_host(format!("{domain}:25"))).await;
+    if let Ok(Err(err)) = lookup {
+        let m = err.to_string();
+        if m.contains("Name or service not known") || m.contains("No address associated") || m.contains("not known") {
+            return Err(AppError::Validation("We couldn't find that email domain. Please check the address for typos.".into()));
+        }
+    }
+    Ok(())
+}
+
 fn password(p: &str) -> AppResult<()> {
     if p.chars().count() < 8 || p.len() > 72 {
         return Err(AppError::Validation("Password must be 8 to 72 characters.".into()));
@@ -94,6 +110,7 @@ async fn session_reply(state: &SharedState, raw: Value) -> AppResult<Value> {
 pub async fn register_member(state: &SharedState, r: crate::models::mobile::RegisterMemberRequest) -> AppResult<Value> {
     let e = email(&r.email)?;
     password(&r.password)?;
+    domain_exists(state, &e).await?;
     if !r.accepted_terms {
         return Err(AppError::Validation("You must accept the Terms & Conditions.".into()));
     }
@@ -153,6 +170,33 @@ pub async fn resend_confirmation(state: &SharedState, r: ForgotRequest) -> AppRe
     Ok(())
 }
 
+/// Fixes a mistyped address before it was ever confirmed. The old password proves it is the same person.
+pub async fn change_unconfirmed_email(state: &SharedState, r: crate::models::auth::ChangeEmailRequest) -> AppResult<()> {
+    let old = email(&r.email)?;
+    let new = email(&r.new_email)?;
+    if old == new {
+        return Err(AppError::Validation("That is the same email address.".into()));
+    }
+    domain_exists(state, &new).await?;
+    match state.supabase.login(&old, &r.password).await {
+        Err(AppError::Auth(AuthError::EmailNotConfirmed)) => {}
+        Ok(_) => return Err(AppError::Validation("This email is already confirmed. Sign in instead.".into())),
+        Err(e) => return Err(e),
+    }
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT user_id FROM member_profiles WHERE lower(email) = $1 AND deleted_at IS NULL")
+        .bind(&old).fetch_optional(&state.db).await?.flatten();
+    let Some(id) = id else {
+        return Err(AppError::Validation("This account can't be changed here. Contact support.".into()));
+    };
+    if catalog_repository::email_taken(&state.db, &new).await? {
+        return Err(OrgError::Duplicate("An account with this email").into());
+    }
+    state.supabase.set_unconfirmed_email(id, &new).await?;
+    sqlx::query("UPDATE member_profiles SET email = $1 WHERE user_id = $2").bind(&new).bind(id).execute(&state.db).await?;
+    state.supabase.resend_confirmation(&new, state.settings.email_confirm_redirect.as_deref()).await?;
+    Ok(())
+}
+
 pub async fn change_password(state: &SharedState, access_token: &str, new_password: &str) -> AppResult<()> {
     password(new_password)?;
     state.supabase.update_password(access_token, new_password).await
@@ -184,6 +228,7 @@ pub async fn forgot_password(state: &SharedState, r: ForgotRequest) -> AppResult
 pub async fn register(state: &SharedState, r: RegisterRequest) -> AppResult<Value> {
     let e = email(&r.email)?;
     password(&r.password)?;
+    domain_exists(state, &e).await?;
     let mut user_data = r.user_data;
     user_data.email = e.clone();
     let (cleaned, dob) = catalog_service::clean_register(RegisterFoc { church_data: r.church_data, user_data })?;

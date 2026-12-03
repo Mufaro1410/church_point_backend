@@ -95,6 +95,11 @@ pub async fn resend_confirmation(State(s): State<SharedState>, ApiJson(r): ApiJs
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn change_email(State(s): State<SharedState>, ApiJson(r): ApiJson<crate::models::auth::ChangeEmailRequest>) -> AppResult<StatusCode> {
+    auth_service::change_unconfirmed_email(&s, r).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn public_groups(State(s): State<SharedState>) -> AppResult<Json<ApiResponse<Vec<serde_json::Value>>>> {
     Ok(Json(ApiResponse::ok(catalog_service::public_groups(&s).await?)))
 }
