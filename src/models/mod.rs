@@ -1,4 +1,5 @@
 pub mod announcement;
+pub mod asset;
 pub mod auth;
 pub mod catalog;
 pub mod common;

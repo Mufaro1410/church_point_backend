@@ -474,3 +474,26 @@ async fn mistyped_email_can_be_corrected_before_confirmation() {
     drop(f);
     env.cleanup().await;
 }
+
+#[tokio::test]
+async fn asset_photo_is_stored_only_for_your_own_asset() {
+    let (url, fake) = start_fake().await;
+    let Some(env) = setup_with(Some(url)).await else { return };
+    let (a1, a2) = (&env.a1_admin, &env.a2_admin);
+    let (st, r) = env.call(a1, "POST", "/assets", Some(json!({"name": "Projector"}))).await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    let id = r["data"]["id"].as_str().unwrap().to_string();
+    let jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4];
+    assert_eq!(env.put_raw(a2, &format!("/assets/{id}/photo/file"), jpeg.clone()).await.0, StatusCode::UNPROCESSABLE_ENTITY, "other church");
+    assert_eq!(env.put_raw(a1, &format!("/assets/{id}/photo/file"), b"not a picture".to_vec()).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(env.put_raw(a1, &format!("/assets/{id}/photo/file"), vec![]).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(fake.lock().unwrap().uploaded.is_empty(), "nothing is stored for a rejected photo");
+    let (st, r) = env.put_raw(a1, &format!("/assets/{id}/photo/file"), jpeg).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert!(r["data"]["photo_url"].as_str().unwrap().contains(&format!("/Assets/{}/{id}.jpg?v=", uid(common::db::FOC_A1))));
+    assert_eq!(fake.lock().unwrap().uploaded.len(), 1);
+    let (st, r) = env.call(a1, "DELETE", &format!("/assets/{id}/photo"), None).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert!(r["data"]["photo_url"].is_null());
+    env.cleanup().await;
+}

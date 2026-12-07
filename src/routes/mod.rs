@@ -11,6 +11,7 @@ use crate::{
 };
 
 pub mod announcements;
+pub mod assets;
 pub mod console;
 pub mod auth;
 pub mod catalog;
@@ -47,6 +48,7 @@ pub fn build(state: SharedState) -> Router {
         .merge(auth::routes())
         .merge(events::routes())
         .merge(finance::routes())
+        .merge(assets::routes())
         .merge(foc::routes())
         .merge(members::routes())
         .merge(sermons::routes())

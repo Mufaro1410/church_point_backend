@@ -1,4 +1,5 @@
 pub mod announcement_service;
+pub mod asset_service;
 pub mod console_service;
 pub mod auth_service;
 pub mod catalog_service;

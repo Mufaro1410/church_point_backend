@@ -27,6 +27,7 @@ pub const AREAS: &[Area] = &[
     Area { key: "giving", label: "Giving (tithes, offerings, pledges)", group: "Finance", delete: false },
     Area { key: "expenses", label: "Expenses", group: "Finance", delete: false },
     Area { key: "payments", label: "Online payments", group: "Finance", delete: false },
+    Area { key: "assets", label: "Asset register", group: "Finance", delete: false },
     Area { key: "finance_settings", label: "Finance setup (currencies, categories, methods)", group: "Finance", delete: false },
     Area { key: "reports", label: "Dashboard & reports", group: "Reports", delete: false },
     Area { key: "settings", label: "Church settings & utilities", group: "Settings", delete: false },

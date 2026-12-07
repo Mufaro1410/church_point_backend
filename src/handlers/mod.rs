@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 pub mod announcement;
+pub mod asset;
 pub mod console;
 pub mod auth;
 pub mod catalog;

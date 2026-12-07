@@ -1,4 +1,5 @@
 pub mod announcement_repository;
+pub mod asset_repository;
 pub mod console_repository;
 pub mod catalog_repository;
 pub mod event_repository;
