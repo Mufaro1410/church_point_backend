@@ -13,6 +13,8 @@ use crate::{
 pub fn routes() -> Router<SharedState> {
     Router::new()
         .route("/members", get(h::list).post(h::create))
+        .route("/members/rejections", get(h::rejections))
+        .route("/members/rejections/{id}/approve", post(h::approve_again))
         .route("/members/{id}", get(h::get).patch(h::update).delete(h::delete))
         .route("/members/{id}/approve", post(h::approve))
         .route("/members/{id}/pending", post(h::set_pending))

@@ -144,7 +144,11 @@ pub async fn release(state: &SharedState, auth: &AuthUser, id: Uuid, req: Releas
     if !RELEASE_STATUSES.contains(&req.status.as_str()) {
         return Err(AppError::Validation("status must be approved, rejected, pending or transfer_requested.".into()));
     }
-    let changed = repo::release(&state.db, id, foc_id, &req.status).await?;
+    let changed = if req.status == "rejected" {
+        repo::reject_with_record(&state.db, id, foc_id, auth.member_id, None).await?
+    } else {
+        repo::release(&state.db, id, foc_id, &req.status).await?
+    };
     state.clear_auth_cache();
     match changed {
         0 => Err(MemberError::NotFound.into()),
@@ -152,9 +156,41 @@ pub async fn release(state: &SharedState, auth: &AuthUser, id: Uuid, req: Releas
     }
 }
 
-/// Rejecting = mark rejected AND release from the FOC, in one statement.
-pub async fn reject(state: &SharedState, auth: &AuthUser, id: Uuid) -> AppResult<()> {
-    release(state, auth, id, ReleaseRequest { status: "rejected".into() }).await
+/// Rejecting = keep a record, mark rejected AND release from the church, in one transaction.
+pub async fn reject(state: &SharedState, auth: &AuthUser, id: Uuid, reason: Option<String>) -> AppResult<()> {
+    crate::services::rbac_service::ensure_member_in_scope(state, auth, id).await?;
+    let foc_id = auth.require_foc()?;
+    forbid_self(auth, id)?;
+    let reason = crate::utils::validation::optional_line("reason", reason, 300)?;
+    let changed = repo::reject_with_record(&state.db, id, foc_id, auth.member_id, reason.as_deref()).await?;
+    state.clear_auth_cache();
+    if changed == 0 { return Err(MemberError::NotFound.into()); }
+    Ok(())
+}
+
+/// Churches see the full list only with unrestricted access to members. A leader limited to a cell group does not.
+async fn require_unscoped(state: &SharedState, auth: &AuthUser) -> AppResult<()> {
+    if crate::services::rbac_service::members_scope(state, auth).await?.is_some() {
+        return Err(crate::errors::AuthError::Forbidden.into());
+    }
+    Ok(())
+}
+
+pub async fn rejections(state: &SharedState, auth: &AuthUser) -> AppResult<Vec<Value>> {
+    require_unscoped(state, auth).await?;
+    Ok(repo::rejections(&state.db, auth.require_foc()?).await?)
+}
+
+pub async fn approve_again(state: &SharedState, auth: &AuthUser, rejection: Uuid) -> AppResult<()> {
+    require_unscoped(state, auth).await?;
+    let foc_id = auth.require_foc()?;
+    let out = repo::approve_again(&state.db, rejection, foc_id, auth.member_id).await?;
+    state.clear_auth_cache();
+    match out {
+        repo::ApproveAgain::Done(_) => Ok(()),
+        repo::ApproveAgain::NoRecord => Err(AppError::Validation("This declined request was not found, or was already approved again.".into())),
+        repo::ApproveAgain::NotAvailable => Err(AppError::Validation("This person is no longer available to approve. They may already have applied to a church, or their account was removed.".into())),
+    }
 }
 
 pub async fn delete(state: &SharedState, auth: &AuthUser, id: Uuid) -> AppResult<()> {

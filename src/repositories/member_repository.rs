@@ -298,3 +298,59 @@ pub async fn set_role(pool: &PgPool, id: Uuid, foc_id: Uuid, role: &str) -> Resu
     )
     .bind(id).bind(foc_id).bind(role).fetch_optional(pool).await
 }
+
+// ── declined requests ───────────────────────────────────────────────────────
+
+/// Rejects a member: keeps a record of who they were, then releases them from the church, in one transaction.
+/// Returns 0 when the member is not in this church.
+pub async fn reject_with_record(pool: &PgPool, id: Uuid, foc_id: Uuid, by: Uuid, reason: Option<&str>) -> Result<u64, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let who: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT first_name, last_name, email, phone FROM member_profiles WHERE id = $1 AND foc_id = $2 AND deleted_at IS NULL FOR UPDATE",
+    )
+    .bind(id).bind(foc_id).fetch_optional(&mut *tx).await?;
+    let Some((first, last, email, phone)) = who else { return Ok(0) };
+    sqlx::query("INSERT INTO member_rejections (foc_id, member_id, first_name, last_name, email, phone, reason, rejected_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind(foc_id).bind(id).bind(first).bind(last).bind(email).bind(phone).bind(reason).bind(by)
+        .execute(&mut *tx).await?;
+    sqlx::query("UPDATE member_profiles SET foc_id = NULL, cell_group_id = NULL, status = 'rejected', updated_at = now() WHERE id = $1 AND foc_id = $2")
+        .bind(id).bind(foc_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(1)
+}
+
+/// Declined requests for this church, newest first, with where the person is now.
+pub async fn rejections(pool: &PgPool, foc_id: Uuid) -> Result<Vec<Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(r) - 'foc_id' - 'rejected_by' - 'reversed_by' || jsonb_build_object(
+             'rejected_by_name', nullif(btrim(coalesce(b.first_name,'') || ' ' || coalesce(b.last_name,'')), ''),
+             'current', CASE
+                 WHEN m.id IS NULL OR m.deleted_at IS NOT NULL THEN 'removed'
+                 WHEN m.foc_id = r.foc_id THEN 'in_church'
+                 WHEN m.foc_id IS NULL THEN 'available'
+                 ELSE 'elsewhere' END,
+             'current_status', CASE WHEN m.foc_id = r.foc_id THEN m.status::text END)
+         FROM member_rejections r
+         LEFT JOIN member_profiles m ON m.id = r.member_id
+         LEFT JOIN member_profiles b ON b.id = r.rejected_by
+         WHERE r.foc_id = $1 ORDER BY r.rejected_at DESC LIMIT 500",
+    )
+    .bind(foc_id).fetch_all(pool).await
+}
+
+pub enum ApproveAgain { Done(Uuid), NoRecord, NotAvailable }
+
+/// Puts a rejected person back into this church as approved, but only while they are not in any church.
+pub async fn approve_again(pool: &PgPool, rejection: Uuid, foc_id: Uuid, by: Uuid) -> Result<ApproveAgain, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let rec: Option<(Option<Uuid>,)> = sqlx::query_as("SELECT member_id FROM member_rejections WHERE id = $1 AND foc_id = $2 AND reversed_at IS NULL FOR UPDATE")
+        .bind(rejection).bind(foc_id).fetch_optional(&mut *tx).await?;
+    let Some((member,)) = rec else { return Ok(ApproveAgain::NoRecord) };
+    let Some(member) = member else { return Ok(ApproveAgain::NotAvailable) };
+    let n = sqlx::query("UPDATE member_profiles SET foc_id = $2, status = 'approved', updated_at = now() WHERE id = $1 AND foc_id IS NULL AND deleted_at IS NULL")
+        .bind(member).bind(foc_id).execute(&mut *tx).await?.rows_affected();
+    if n == 0 { return Ok(ApproveAgain::NotAvailable); }
+    sqlx::query("UPDATE member_rejections SET reversed_at = now(), reversed_by = $2 WHERE id = $1").bind(rejection).bind(by).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(ApproveAgain::Done(member))
+}
