@@ -190,3 +190,14 @@ pub async fn void_payment(State(s): State<SharedState>, Extension(w): Extension<
     svc::void_payment(&s, &w, id, b.reason).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub async fn export_church(State(s): State<SharedState>, Extension(w): Extension<PlatformStaff>, ApiPath(id): ApiPath<Uuid>) -> AppResult<axum::response::Response> {
+    use axum::{http::header, response::IntoResponse};
+    let (name, bytes) = svc::export_church(&s, &w, id).await?;
+    Ok((
+        [(header::CONTENT_TYPE, "application/zip".to_string()),
+         (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+         (header::CACHE_CONTROL, "no-store".to_string())],
+        bytes,
+    ).into_response())
+}

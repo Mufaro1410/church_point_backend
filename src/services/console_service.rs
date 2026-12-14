@@ -299,3 +299,12 @@ pub async fn void_payment(state: &SharedState, who: &PlatformStaff, payment: Uui
     repo::audit(&state.db, who, "billing.void", "church", &foc.to_string(), json!({ "payment_id": payment, "reason": reason })).await?;
     Ok(())
 }
+
+/// A church's records as a ZIP of spreadsheets. Owners only, and always written to the audit trail.
+pub async fn export_church(state: &SharedState, who: &PlatformStaff, id: Uuid) -> AppResult<(String, Vec<u8>)> {
+    who.require_owner()?;
+    let (name, bytes, counts) = crate::services::export_service::church_export(&state.db, id).await?;
+    let rows: serde_json::Map<String, Value> = counts.into_iter().map(|(f, n)| (f, json!(n))).collect();
+    repo::audit(&state.db, who, "church.export", "church", &id.to_string(), json!({ "file": name, "bytes": bytes.len(), "rows": rows })).await?;
+    Ok((name, bytes))
+}

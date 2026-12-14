@@ -23,3 +23,4 @@ pub mod statement_service;
 pub mod visitor_service;
 pub mod rbac_service;
 pub mod moderation_service;
+pub mod export_service;

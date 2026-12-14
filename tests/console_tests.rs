@@ -198,3 +198,47 @@ async fn console_suspension_reason_pauses_billing_and_blocks_the_church() {
     assert_eq!(env.call(&env.a1_admin, "GET", "/members", None).await.0, StatusCode::OK);
     env.cleanup().await;
 }
+
+#[tokio::test]
+async fn church_data_export_is_owner_only_audited_and_only_that_church() {
+    use axum::{body::{Body, to_bytes}, http::{Request, header}};
+    use std::io::Read;
+    use tower::ServiceExt;
+    let Some(env) = setup().await else { return };
+    let owner = staff(&env, 9001, "owner@cp.test", "owner").await;
+    let support = staff(&env, 9002, "support@cp.test", "support").await;
+    let a1 = uid(common::db::FOC_A1);
+    let fetch = |who: &common::db::Actor| {
+        let req = Request::builder().uri(format!("/api/v1/console/focs/{a1}/export")).header(header::AUTHORIZATION, format!("Bearer {}", who.token)).body(Body::empty()).unwrap();
+        let app = env.app.clone();
+        async move { let r = app.oneshot(req).await.unwrap(); let (s, h) = (r.status(), r.headers().clone()); (s, h, to_bytes(r.into_body(), usize::MAX).await.unwrap()) }
+    };
+    assert_eq!(fetch(&support).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(fetch(&env.a1_admin).await.0, StatusCode::FORBIDDEN);
+
+    let (s, h, bytes) = fetch(&owner).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h[header::CONTENT_TYPE], "application/zip");
+    assert!(h[header::CONTENT_DISPOSITION].to_str().unwrap().contains(".zip"));
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+    let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+    for f in ["README.txt", "church.csv", "members.csv", "giving.csv", "expenses.csv", "events.csv", "attendance.csv"] { assert!(names.contains(&f.to_string()), "{f} missing from {names:?}"); }
+    let mut members = String::new();
+    z.by_name("members.csv").unwrap().read_to_string(&mut members).unwrap();
+    let in_a1: i64 = sqlx::query_scalar("SELECT count(*) FROM member_profiles WHERE foc_id = $1").bind(a1).fetch_one(&env.pool).await.unwrap();
+    assert_eq!(members.lines().count() as i64 - 1, in_a1, "one row per member of this church only");
+    assert!(members.starts_with('\u{feff}'));
+
+    // the hand-over is on the record
+    let (_, a) = env.call(&owner, "GET", "/console/audit", None).await;
+    assert!(a["data"].as_array().unwrap().iter().any(|x| x["action"] == "church.export"), "{a}");
+}
+
+#[test]
+fn csv_quotes_and_defuses_formulas() {
+    use churchpoint_backend::services::export_service::to_csv;
+    let csv = String::from_utf8(to_csv(&[json!({"name": "A, \"B\"", "phone": "+263 77 123 4567", "note": "=1+1", "amount": -5.5, "tags": ["x", "y"], "n": null})])).unwrap();
+    let mut it = csv.trim_start_matches('\u{feff}').lines();
+    assert_eq!(it.next().unwrap(), "amount,n,name,note,phone,tags");
+    assert_eq!(it.next().unwrap(), "-5.5,,\"A, \"\"B\"\"\",'=1+1,+263 77 123 4567,x; y");
+}

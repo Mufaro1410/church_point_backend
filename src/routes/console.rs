@@ -10,6 +10,7 @@ pub fn routes() -> Router<SharedState> {
         .route("/console/focs", get(h::list_focs))
         .route("/console/focs/{id}", get(h::foc_detail))
         .route("/console/focs/{id}/status", put(h::set_status))
+        .route("/console/focs/{id}/export", get(h::export_church))
         .route("/console/focs/{id}/group", put(h::set_group))
         .route("/console/groups", get(h::list_groups).post(h::create_group))
         .route("/console/groups/{id}/provinces", post(h::create_province))
