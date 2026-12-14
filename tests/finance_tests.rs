@@ -287,3 +287,19 @@ async fn income_from_someone_who_is_not_a_member_keeps_their_name() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "a member or a name, not both");
     env.cleanup().await;
 }
+
+#[tokio::test]
+async fn receipt_numbers_run_per_church() {
+    let Some(env) = setup().await else { return };
+    let ids = enable(&env).await;
+    let a = &env.a1_admin;
+    let mut got = vec![];
+    for amt in [10, 20, 30] {
+        let (st, r) = env.call(a, "POST", "/incomes", Some(income(&ids, json!(amt), &ids.usd))).await;
+        assert_eq!(st, StatusCode::CREATED, "{r}");
+        let id = r["data"]["id"].as_str().unwrap().to_string();
+        let (_, g) = env.call(a, "GET", &format!("/incomes/{id}"), None).await;
+        got.push(g["data"]["receipt_no"].as_i64().unwrap());
+    }
+    assert_eq!(got, vec![got[0], got[0] + 1, got[0] + 2], "numbers must run one after another");
+}

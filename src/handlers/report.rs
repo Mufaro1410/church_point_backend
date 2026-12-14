@@ -33,3 +33,6 @@ pub async fn community(State(s): State<SharedState>, Extension(a): Extension<Aut
 pub async fn attention(State(s): State<SharedState>, Extension(a): Extension<AuthUser>) -> AppResult<Json<ApiResponse<Value>>> {
     Ok(Json(ApiResponse::ok(svc::attention(&s, &a).await?)))
 }
+pub async fn bible(State(s): State<SharedState>, Extension(a): Extension<AuthUser>, Query(q): Query<Period>) -> AppResult<Json<ApiResponse<Value>>> {
+    Ok(Json(ApiResponse::ok(svc::bible(&s, &a, q.from, q.to).await?)))
+}

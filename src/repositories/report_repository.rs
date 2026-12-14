@@ -463,3 +463,28 @@ pub async fn reports_summary(pool: &PgPool, foc: Uuid, from: NaiveDate, to: Naiv
          FROM content_reports WHERE foc_id = $1")
         .bind(foc).bind(from).bind(to).fetch_one(pool).await
 }
+
+// ───────────── bible reading ─────────────
+
+/// Reading plans that this church's members follow, with the dates of their readings.
+pub async fn bible_plans(pool: &PgPool, foc: Uuid) -> R<Vec<Value>> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', pl.id, 'name', pl.name,
+                'dates', (SELECT coalesce(jsonb_agg(r ->> 'date' ORDER BY r ->> 'date'), '[]'::jsonb) FROM jsonb_array_elements(pl.readings) r))
+         FROM bible_reading_plans pl
+         WHERE pl.deleted_at IS NULL AND pl.id IN (SELECT dbr_plan FROM member_profiles WHERE foc_id = $1 AND dbr_plan IS NOT NULL)")
+        .bind(foc).fetch_all(pool).await
+}
+
+/// Every approved member with the plan they follow (if any) and what they have ticked off.
+pub async fn bible_members(pool: &PgPool, foc: Uuid) -> R<Vec<Value>> {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object('id', m.id, 'name', btrim(coalesce(m.first_name,'') || ' ' || coalesce(m.last_name,'')),
+                'cell', cg.name, 'plan_id', m.dbr_plan, 'progress', coalesce(p.progress_data, '{}'::jsonb))
+         FROM member_profiles m
+         LEFT JOIN cell_groups cg ON cg.id = m.cell_group_id
+         LEFT JOIN bible_reading_progress p ON p.profile_id = m.id AND p.plan_id = m.dbr_plan
+         WHERE m.foc_id = $1 AND m.status = 'approved' AND m.deleted_at IS NULL
+         ORDER BY m.first_name, m.last_name")
+        .bind(foc).fetch_all(pool).await
+}

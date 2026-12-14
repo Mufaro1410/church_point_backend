@@ -133,3 +133,35 @@ async fn home_attention_counts() {
     let d = &r["data"];
     assert!(d["visitors_waiting"].is_number() && d["stopped_attending"].is_number() && d["overdue_pledges"].is_number());
 }
+
+#[tokio::test]
+async fn bible_reading_report() {
+    let Some(env) = setup().await else { return };
+    let (a, m) = (&env.a1_admin, &env.a1_member);
+    let (st, _) = env.call(m, "GET", "/reports/bible", None).await;
+    assert_eq!(st.as_u16(), 403);
+
+    // A plan of ten daily readings in March 2026; the member follows it and has ticked off 4, 3 of them in the last days.
+    let readings: Vec<Value> = (1..=10).map(|d| json!({"day": d, "date": format!("2026-03-{d:02}"), "readings": "x"})).collect();
+    let plan: uuid::Uuid = sqlx::query_scalar("INSERT INTO bible_reading_plans (name, year, readings) VALUES ('Test plan', 2026, $1) RETURNING id")
+        .bind(json!(readings)).fetch_one(&env.pool).await.unwrap();
+    sqlx::query("UPDATE member_profiles SET dbr_plan = $1 WHERE id = $2").bind(plan).bind(uid(A1_MEMBER)).execute(&env.pool).await.unwrap();
+    sqlx::query("INSERT INTO bible_reading_progress (profile_id, plan_id, progress_data) VALUES ($1,$2,$3)").bind(uid(A1_MEMBER)).bind(plan)
+        .bind(json!({"20260301":{"completed":true},"20260308":{"completed":true},"20260309":{"completed":true},"20260310":{"completed":true},"20260302":{"completed":false}}))
+        .execute(&env.pool).await.unwrap();
+
+    let (st, r) = env.call(a, "GET", "/reports/bible?from=2026-03-01&to=2026-03-10", None).await;
+    assert_eq!(st.as_u16(), 200, "{r}");
+    let d = &r["data"];
+    assert_eq!(d["current"]["enrolled"], 1);
+    assert_eq!(d["current"]["reading"], 1);
+    assert_eq!(d["current"]["readings_done"], 4);
+    assert_eq!(d["current"]["average_completion"], 40); // 4 of 10
+    assert_eq!(d["current"]["tiers"]["partial"], 1);
+    let row = &d["readers"][0];
+    assert_eq!((row["done"].as_i64(), row["due"].as_i64(), row["streak"].as_i64()), (Some(4), Some(10), Some(3)));
+    assert_eq!(row["last_read"], "2026-03-10");
+    assert_eq!(d["plans"][0]["count"], 1);
+    // that was long ago, so by today the member has been quiet for more than two weeks
+    assert_eq!(d["quiet"].as_array().unwrap().len(), 1);
+}

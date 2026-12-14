@@ -148,3 +148,96 @@ pub async fn attention(state: &SharedState, auth: &AuthUser) -> AppResult<Value>
     } else { None };
     Ok(json!({ "visitors_waiting": visitors, "stopped_attending": stopped, "overdue_pledges": overdue }))
 }
+
+// ───────────── bible reading ─────────────
+
+struct Reader { id: Value, name: String, cell: Value, plan: Option<String>, scheduled: Vec<NaiveDate>, read: std::collections::BTreeSet<NaiveDate> }
+
+fn day_key(k: &str) -> Option<NaiveDate> { if k.len() == 8 { NaiveDate::parse_from_str(k, "%Y%m%d").ok() } else { None } }
+
+/// Readings ticked off in [from, to] out of the readings that were due by then (never counting days still to come).
+fn done_of(r: &Reader, from: NaiveDate, to: NaiveDate, today: NaiveDate) -> (usize, usize) {
+    let end = to.min(today);
+    let due: Vec<_> = r.scheduled.iter().filter(|d| **d >= from && **d <= end).collect();
+    (due.iter().filter(|d| r.read.contains(**d)).count(), due.len())
+}
+
+/// Days in a row, up to today, on which every scheduled reading was ticked off. Today does not break it if still unread.
+fn streak_of(r: &Reader, today: NaiveDate) -> usize {
+    let mut n = 0;
+    for d in r.scheduled.iter().rev().filter(|d| **d <= today) {
+        if r.read.contains(d) { n += 1; } else if *d == today { continue; } else { break; }
+    }
+    n
+}
+
+fn pct(done: usize, due: usize) -> i64 { if due == 0 { 0 } else { ((done as f64 / due as f64) * 100.0).round() as i64 } }
+
+fn bible_stats(rs: &[Reader], from: NaiveDate, to: NaiveDate, today: NaiveDate) -> Value {
+    let enrolled: Vec<_> = rs.iter().filter(|r| r.plan.is_some()).collect();
+    let (mut reading, mut sum, mut counted, mut total_reads) = (0, 0, 0, 0);
+    let (mut consistent, mut partial, mut low, mut none) = (0, 0, 0, 0);
+    for r in &enrolled {
+        let (d, due) = done_of(r, from, to, today);
+        total_reads += d;
+        if d > 0 { reading += 1; }
+        if due > 0 {
+            let p = pct(d, due); sum += p; counted += 1;
+            if d == 0 { none += 1 } else if p >= 80 { consistent += 1 } else if p >= 40 { partial += 1 } else { low += 1 }
+        }
+    }
+    json!({ "enrolled": enrolled.len(), "reading": reading, "readings_done": total_reads,
+            "average_completion": if counted > 0 { sum / counted } else { 0 },
+            "tiers": { "consistent": consistent, "partial": partial, "low": low, "none": none } })
+}
+
+/// Pure calculation, so it can be checked without a database. `today` is passed in for the same reason.
+pub fn bible_report(members: &[Value], plans: &[Value], p: &Period, today: NaiveDate) -> Value {
+    let plan_info = |id: &str| plans.iter().find(|x| x["id"].as_str() == Some(id));
+    let rs: Vec<Reader> = members.iter().map(|m| {
+        let plan = m["plan_id"].as_str().and_then(plan_info);
+        let scheduled = plan.and_then(|pl| pl["dates"].as_array()).map(|a| a.iter().filter_map(|d| d.as_str().and_then(|s| s.parse::<NaiveDate>().ok())).collect()).unwrap_or_default();
+        let read = m["progress"].as_object().map(|o| o.iter()
+            .filter(|(_, v)| v["completed"].as_bool().unwrap_or(false))
+            .filter_map(|(k, _)| day_key(k)).collect()).unwrap_or_default();
+        Reader { id: m["id"].clone(), name: m["name"].as_str().unwrap_or("").to_string(), cell: m["cell"].clone(),
+                 plan: plan.and_then(|pl| pl["name"].as_str()).map(String::from), scheduled, read }
+    }).collect();
+
+    let mut rows: Vec<Value> = rs.iter().filter(|r| r.plan.is_some()).map(|r| {
+        let (d, due) = done_of(r, p.from, p.to, today);
+        let last = r.read.iter().next_back();
+        json!({ "id": r.id, "name": r.name, "cell": r.cell, "plan": r.plan, "done": d, "due": due, "rate": pct(d, due),
+                "streak": streak_of(r, today), "last_read": last })
+    }).collect();
+    rows.sort_by(|a, b| b["rate"].as_i64().cmp(&a["rate"].as_i64()).then(b["streak"].as_i64().cmp(&a["streak"].as_i64())).then(a["name"].as_str().cmp(&b["name"].as_str())));
+
+    // Members on a plan who have not ticked anything off for two weeks (or ever), most recently active first.
+    let cutoff = today - Duration::days(14);
+    let mut quiet: Vec<Value> = rs.iter().filter(|r| r.plan.is_some() && r.scheduled.iter().any(|d| *d <= cutoff))
+        .filter(|r| r.read.iter().next_back().is_none_or(|l| *l < cutoff))
+        .map(|r| json!({ "id": r.id, "name": r.name, "cell": r.cell, "last_read": r.read.iter().next_back() })).collect();
+    quiet.sort_by(|a, b| b["last_read"].as_str().cmp(&a["last_read"].as_str()).then(a["name"].as_str().cmp(&b["name"].as_str())));
+
+    let mut by_plan: std::collections::BTreeMap<String, usize> = Default::default();
+    for r in rs.iter().filter_map(|r| r.plan.clone()) { *by_plan.entry(r).or_default() += 1; }
+
+    json!({
+        "period": head(p),
+        "members": rs.len(),
+        "current": bible_stats(&rs, p.from, p.to, today),
+        "previous": bible_stats(&rs, p.pfrom, p.pto, today),
+        "plans": by_plan.into_iter().map(|(name, count)| json!({ "name": name, "count": count })).collect::<Vec<_>>(),
+        "top": rows.iter().filter(|r| r["done"].as_i64().unwrap_or(0) > 0).take(10).cloned().collect::<Vec<_>>(),
+        "quiet": quiet.into_iter().take(100).collect::<Vec<_>>(),
+        "readers": rows.into_iter().take(500).collect::<Vec<_>>(),
+    })
+}
+
+pub async fn bible(state: &SharedState, auth: &AuthUser, from: Option<NaiveDate>, to: Option<NaiveDate>) -> AppResult<Value> {
+    let foc = auth.require_foc()?;
+    let p = period(from, to)?;
+    let plans = repo::bible_plans(&state.db, foc).await?;
+    let members = repo::bible_members(&state.db, foc).await?;
+    Ok(bible_report(&members, &plans, &p, Utc::now().date_naive()))
+}

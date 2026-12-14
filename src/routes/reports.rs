@@ -12,5 +12,6 @@ pub fn routes() -> Router<SharedState> {
         .route("/reports/attention", get(h::attention))
         .route("/reports/community", get(h::community))
         .route("/reports/visitors", get(h::visitors))
+        .route("/reports/bible", get(h::bible))
         .route_layer(from_fn(|req, next| require_perm(&["reports"], req, next)))
 }
